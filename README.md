@@ -1,0 +1,86 @@
+# Concert Tickets – digital asset management system
+
+Project for the *Cryptocurrencies and Blockchain Technologies* course.
+The digital asset is a **concert ticket**. The organizer issues a ticket (ISSUE), a fan can pass it on to another fan (TRANSFER), and at the concert entrance the ticket is used (REDEEM).
+
+**Implementation path: B – public blockchain** (Base Sepolia testnet, chain ID 84532).
+The authoritative ticket state lives in the smart contract. Local application data may only act as a cache/view.
+
+## Work split – by grade level
+
+Each person implements their requirements end to end: in the contract, in the client and in the scripts. During the presentation each person demonstrates their own tests.
+
+| Person | Grade | Requirements / tests | Contract | Client | Other |
+|---|---|---|---|---|---|
+| **Person 1** – _TODO name_ | 3.0 | R1–R6 / T1–T6 | ticket and concert model, `issue` / `transfer` / `redeem`, reads, errors, tests | **client skeleton**: user selection, operations, ticket view, SUCCESS / REJECTED result | local run (Hardhat node + deploy) |
+| **Person 2** – _TODO name_ | 3.5 | R7–R8 / T7–T8 | EIP-712 signature + nonce authorization instead of `msg.sender`, tests | user-side key storage, signing, saving and resending a signed operation | |
+| **Person 3** – _TODO name_ | 4.0 | R9–R10 / T9–T10 | operation identifier in history (if needed in the contract) | ticket history view | independent program verifying state via RPC |
+| **Person 4** – _TODO name_ | 4.5–5.0 | R11–R14 / T11–T14 | – | RPC selection and failover | Base Sepolia deploy, faucets, comparing 2 sources, conflict scenario, reading the finalized block |
+| **Everyone** | | | | | README, `docs/DEMO.md` – each person describes their own tests |
+
+### Order of work
+
+1. **Start (Person 1):** working R1–R6 contract + client skeleton – the base for everyone else.
+2. **In parallel meanwhile:**
+   - Person 2 – choose the signing library and the key storage approach
+   - Person 3 – verifier prototype on a local Hardhat node
+   - Person 4 – RPC provider accounts, collecting testnet tokens from faucets
+3. **After the base:** everyone adds their changes on a separate branch via pull request (small, frequent changes).
+
+## Repository structure
+
+| Directory | Contents | Contributors |
+|---|---|---|
+| [`contracts/`](contracts/) | `ConcertTickets` smart contract (Hardhat + TypeScript), tests, deploy | Person 1 (base), Person 2, Person 3 |
+| [`client/`](client/) | User interface | Person 1 (skeleton), Person 2, Person 3, Person 4 |
+| [`verifier/`](verifier/) | Independent state verification | Person 3 |
+| [`scripts/demo/`](scripts/demo/) | RPC, testnet deploy, T11–T14 scenarios | Person 4 |
+| [`docs/`](docs/) | Requirements matrix, presentation script | everyone |
+
+## Asset model
+
+| Field | Description |
+|---|---|
+| `ticketId` | Unique identifier (counter in the contract: 1, 2, 3…) |
+| `owner` | Owner address |
+| `status` | `ACTIVE` \| `REDEEMED` |
+| `concertId` | Concert the ticket was issued for |
+| `nonce` | Owner operation counter – protection against replay and conflicts (added by Person 2) |
+
+## Prerequisites
+
+- Node.js 22.12+ and npm (Vite 8 requires at least 22.12)
+- A modern browser
+- _TODO: verifier / testnet requirements (Persons 3 and 4)_
+
+## Running
+
+### Local (Person 1 skeleton)
+
+Three terminals, in this order:
+
+```powershell
+cd contracts; npm ci; npm run node
+```
+```powershell
+cd contracts; npm run deploy:local
+```
+```powershell
+cd client; npm ci; npm run dev
+```
+
+Open http://localhost:5173.
+
+> _TODO: Base Sepolia instructions (Person 4)._
+
+Details per component:
+
+1. Contract – see [`contracts/README.md`](contracts/README.md)
+2. Client – see [`client/README.md`](client/README.md)
+3. Verifier – see [`verifier/README.md`](verifier/README.md)
+4. Demo – see [`scripts/demo/README.md`](scripts/demo/README.md)
+
+## Presentation
+
+T1–T14 scenario and pre-presentation checklist: [`docs/DEMO.md`](docs/DEMO.md).
+Requirements matrix: [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md).
