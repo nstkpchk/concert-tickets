@@ -1,5 +1,6 @@
-// Blockchain access layer: deployment manifest, provider, users, contract reads.
-// Person 2 replaces the node-held accounts (JsonRpcSigner) with user-side keys (R7).
+// Blockchain access layer: deployment manifest, provider, relayer, contract reads.
+// R7: the holders' keys live in the browser (lib/keystore), not here - this module only provides
+// the relayer, i.e. the account that sends the transactions and pays the gas.
 // Person 4 adds a second RPC endpoint and failover (R12).
 import { Contract, Interface, JsonRpcProvider, type JsonRpcSigner } from "ethers";
 import artifact from "../../../contracts/artifacts/contracts/ConcertTickets.sol/ConcertTickets.json";
@@ -10,8 +11,20 @@ export const contractInterface = new Interface(artifact.abi);
 export const USER_NAMES = ["Organizer", "Alice", "Bob", "Charlie"] as const;
 export type UserName = (typeof USER_NAMES)[number];
 
-export interface User {
+/** One of the four participants as the UI sees them. */
+export interface Identity {
   name: UserName;
+  /** empty when this browser holds no key for the holder yet */
+  address: string;
+  /** true when the key can sign right now (organizer: always, holders: after unlocking) */
+  unlocked: boolean;
+}
+
+/** Which key authorizes an operation - or `none`, to show an unauthorized attempt (T7). */
+export type AuthorizeAs = UserName | "none";
+
+/** R7: the account that submits transactions and pays the gas - not the one that authorizes. */
+export interface Relayer {
   address: string;
   signer: JsonRpcSigner;
 }
@@ -34,6 +47,8 @@ export interface Ticket {
   concertId: bigint;
   owner: string;
   status: Status;
+  /** R8: nonce the next authorization for this ticket has to be signed with */
+  nonce: bigint;
 }
 
 export interface Concert {
@@ -47,7 +62,7 @@ export interface Chain {
   provider: JsonRpcProvider;
   contract: Contract; // read-only (connected to the provider)
   deployment: Deployment;
-  users: User[];
+  relayer: Relayer;
 }
 
 async function loadDeployment(): Promise<Deployment> {
@@ -94,25 +109,20 @@ export async function connectChain(): Promise<Chain> {
     );
   }
 
+  // account 0 of the node is the organizer and also the relayer for everyone's operations
   const accounts = await provider.listAccounts();
-  if (accounts.length < USER_NAMES.length) {
-    throw new Error(`The node exposes only ${accounts.length} accounts, ${USER_NAMES.length} are needed.`);
-  }
-  const users: User[] = USER_NAMES.map((name, i) => ({
-    name,
-    address: accounts[i].address,
-    signer: accounts[i],
-  }));
+  if (accounts.length === 0) throw new Error(`The node at ${RPC_URL} exposes no accounts.`);
+  const relayer: Relayer = { address: accounts[0].address, signer: accounts[0] };
 
   const contract = new Contract(deployment.address, artifact.abi, provider);
-  return { provider, contract, deployment, users };
+  return { provider, contract, deployment, relayer };
 }
 
 // ---------- reads ----------
 
 export async function readTicket(contract: Contract, id: bigint): Promise<Ticket> {
   const t = await contract.getTicket(id);
-  return { id, concertId: t.concertId, owner: t.owner, status: STATUS[Number(t.status)] };
+  return { id, concertId: t.concertId, owner: t.owner, status: STATUS[Number(t.status)], nonce: t.nonce };
 }
 
 export async function readAllTickets(contract: Contract): Promise<Ticket[]> {

@@ -1,15 +1,17 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers";
+import { signRedeem, signTransfer } from "./helpers/eip712";
 
 const ACTIVE = 1n;
 const REDEEMED = 2n;
 
 async function deployFixture() {
-  const [organizer, alice, bob, charlie] = await ethers.getSigners();
+  // since R7 the owner only signs; `relayer` is an unrelated account that sends the transaction
+  const [organizer, alice, bob, charlie, relayer] = await ethers.getSigners();
   const c = await ethers.deployContract("ConcertTickets");
   await c.createConcert("Dawid Podsiadlo", "Tour 2027", 1781222400n);
-  return { c, organizer, alice, bob, charlie };
+  return { c, organizer, alice, bob, charlie, relayer };
 }
 
 /** A1 issued to Alice */
@@ -19,17 +21,19 @@ async function issuedToAliceFixture() {
   return { ...f, id: 1n };
 }
 
-/** A1: Alice -> Bob */
+/** A1: Alice -> Bob, signed by Alice at nonce 0 */
 async function transferredToBobFixture() {
   const f = await issuedToAliceFixture();
-  await f.c.connect(f.alice).transfer(f.id, f.bob.address);
+  const sig = await signTransfer(f.c, f.alice, f.id, f.bob.address, 0n);
+  await f.c.connect(f.relayer).transfer(f.id, f.bob.address, 0n, sig);
   return f;
 }
 
-/** A1: Alice -> Bob, redeemed by Bob */
+/** A1: Alice -> Bob, redeemed by Bob (signed at nonce 1) */
 async function redeemedByBobFixture() {
   const f = await transferredToBobFixture();
-  await f.c.connect(f.bob).redeem(f.id);
+  const sig = await signRedeem(f.c, f.bob, f.id, 1n);
+  await f.c.connect(f.relayer).redeem(f.id, 1n, sig);
   return f;
 }
 
@@ -62,6 +66,7 @@ describe("ConcertTickets", () => {
       expect(t.owner).to.equal(alice.address);
       expect(t.status).to.equal(ACTIVE);
       expect(t.concertId).to.equal(1n);
+      expect(t.nonce).to.equal(0n);
     });
 
     it("consecutive tickets get unique ids", async () => {
@@ -99,56 +104,66 @@ describe("ConcertTickets", () => {
     });
   });
 
-  describe("T3 / R3 - transfer by owner", () => {
-    it("Alice transfers A1 to Bob", async () => {
-      const { c, alice, bob, id } = await loadFixture(issuedToAliceFixture);
-      await expect(c.connect(alice).transfer(id, bob.address))
+  describe("T3 / R3 - transfer authorized by the owner", () => {
+    it("Alice signs A1 -> Bob, the relayer sends it", async () => {
+      const { c, alice, bob, relayer, id } = await loadFixture(issuedToAliceFixture);
+      const sig = await signTransfer(c, alice, id, bob.address, 0n);
+
+      await expect(c.connect(relayer).transfer(id, bob.address, 0n, sig))
         .to.emit(c, "Transferred")
         .withArgs(id, alice.address, bob.address);
 
       const t = await c.getTicket(id);
       expect(t.owner).to.equal(bob.address);
       expect(t.status).to.equal(ACTIVE);
+      expect(t.nonce).to.equal(1n);
     });
 
     it("rejects transfer to the zero address", async () => {
-      const { c, alice, id } = await loadFixture(issuedToAliceFixture);
-      await expect(c.connect(alice).transfer(id, ethers.ZeroAddress))
+      const { c, alice, relayer, id } = await loadFixture(issuedToAliceFixture);
+      const sig = await signTransfer(c, alice, id, ethers.ZeroAddress, 0n);
+      await expect(c.connect(relayer).transfer(id, ethers.ZeroAddress, 0n, sig))
         .to.be.revertedWithCustomError(c, "ZeroAddress");
     });
   });
 
-  describe("T4 / R4 - transfer by non-owner", () => {
+  describe("T4 / R4 - transfer without the owner's authorization", () => {
     it("Charlie cannot transfer A1 to himself", async () => {
       const { c, bob, charlie, id } = await loadFixture(transferredToBobFixture);
-      await expect(c.connect(charlie).transfer(id, charlie.address))
-        .to.be.revertedWithCustomError(c, "NotOwner")
-        .withArgs(id, charlie.address);
+      const sig = await signTransfer(c, charlie, id, charlie.address, 1n);
+
+      await expect(c.connect(charlie).transfer(id, charlie.address, 1n, sig))
+        .to.be.revertedWithCustomError(c, "InvalidSignature")
+        .withArgs(id, charlie.address, bob.address);
 
       const t = await c.getTicket(id);
       expect(t.owner).to.equal(bob.address);
       expect(t.status).to.equal(ACTIVE);
     });
 
-    it("the previous owner (Alice) cannot transfer it anymore", async () => {
-      const { c, alice, bob, id } = await loadFixture(transferredToBobFixture);
-      await expect(c.connect(alice).transfer(id, alice.address))
-        .to.be.revertedWithCustomError(c, "NotOwner");
+    it("the previous owner (Alice) cannot authorize it anymore", async () => {
+      const { c, alice, bob, relayer, id } = await loadFixture(transferredToBobFixture);
+      const sig = await signTransfer(c, alice, id, alice.address, 1n);
+      await expect(c.connect(relayer).transfer(id, alice.address, 1n, sig))
+        .to.be.revertedWithCustomError(c, "InvalidSignature");
       expect(await c.ownerOf(id)).to.equal(bob.address);
     });
 
     it("the organizer cannot transfer someone else's ticket", async () => {
       const { c, organizer, bob, id } = await loadFixture(transferredToBobFixture);
-      await expect(c.connect(organizer).transfer(id, organizer.address))
-        .to.be.revertedWithCustomError(c, "NotOwner");
+      const sig = await signTransfer(c, organizer, id, organizer.address, 1n);
+      await expect(c.connect(organizer).transfer(id, organizer.address, 1n, sig))
+        .to.be.revertedWithCustomError(c, "InvalidSignature");
       expect(await c.ownerOf(id)).to.equal(bob.address);
     });
   });
 
   describe("T5 / R5 - redeem", () => {
     it("Bob redeems A1, ownership is preserved", async () => {
-      const { c, bob, id } = await loadFixture(transferredToBobFixture);
-      await expect(c.connect(bob).redeem(id))
+      const { c, bob, relayer, id } = await loadFixture(transferredToBobFixture);
+      const sig = await signRedeem(c, bob, id, 1n);
+
+      await expect(c.connect(relayer).redeem(id, 1n, sig))
         .to.emit(c, "Redeemed")
         .withArgs(id, bob.address);
 
@@ -158,8 +173,9 @@ describe("ConcertTickets", () => {
     });
 
     it("a non-owner cannot redeem", async () => {
-      const { c, bob, charlie, id } = await loadFixture(transferredToBobFixture);
-      await expect(c.connect(charlie).redeem(id)).to.be.revertedWithCustomError(c, "NotOwner");
+      const { c, bob, charlie, relayer, id } = await loadFixture(transferredToBobFixture);
+      const sig = await signRedeem(c, charlie, id, 1n);
+      await expect(c.connect(relayer).redeem(id, 1n, sig)).to.be.revertedWithCustomError(c, "InvalidSignature");
       const t = await c.getTicket(id);
       expect(t.owner).to.equal(bob.address);
       expect(t.status).to.equal(ACTIVE);
@@ -168,8 +184,10 @@ describe("ConcertTickets", () => {
 
   describe("T6 / R6 - operations on a REDEEMED ticket", () => {
     it("rejects a second redeem", async () => {
-      const { c, bob, id } = await loadFixture(redeemedByBobFixture);
-      await expect(c.connect(bob).redeem(id))
+      const { c, bob, relayer, id } = await loadFixture(redeemedByBobFixture);
+      const sig = await signRedeem(c, bob, id, 2n);
+
+      await expect(c.connect(relayer).redeem(id, 2n, sig))
         .to.be.revertedWithCustomError(c, "AlreadyRedeemed")
         .withArgs(id);
 
@@ -179,8 +197,10 @@ describe("ConcertTickets", () => {
     });
 
     it("rejects a transfer to Charlie", async () => {
-      const { c, bob, charlie, id } = await loadFixture(redeemedByBobFixture);
-      await expect(c.connect(bob).transfer(id, charlie.address))
+      const { c, bob, charlie, relayer, id } = await loadFixture(redeemedByBobFixture);
+      const sig = await signTransfer(c, bob, id, charlie.address, 2n);
+
+      await expect(c.connect(relayer).transfer(id, charlie.address, 2n, sig))
         .to.be.revertedWithCustomError(c, "AlreadyRedeemed")
         .withArgs(id);
 

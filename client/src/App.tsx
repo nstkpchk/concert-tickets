@@ -1,20 +1,43 @@
-import { useCallback, useEffect, useState } from "react";
-import type { Contract, ContractTransactionReceipt, ContractTransactionResponse } from "ethers";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ZeroAddress, type Contract, type ContractTransactionReceipt, type ContractTransactionResponse } from "ethers";
 import {
   connectChain,
   contractInterface,
   readAllConcerts,
   readAllTickets,
+  readTicket,
   RPC_URL,
+  type AuthorizeAs,
   type Chain,
   type Concert,
+  type Identity,
   type Ticket,
   type UserName,
 } from "./lib/chain";
 import { decodeError, type Outcome } from "./lib/errors";
 import { shortAddress } from "./lib/format";
+import {
+  createKeys,
+  HOLDER_NAMES,
+  listStoredKeys,
+  unlockKeys,
+  wipeKeys,
+  type HolderName,
+  type StoredKey,
+  type Vault,
+} from "./lib/keystore";
+import {
+  describeAuthorization,
+  domainFor,
+  NO_SIGNATURE,
+  signOperation,
+  type Authorization,
+  type OperationKind,
+} from "./lib/signing";
 import UserSwitcher from "./components/UserSwitcher";
 import OperationsPanel from "./components/OperationsPanel";
+import KeysPanel from "./components/KeysPanel";
+import AuthorizationsPanel from "./components/AuthorizationsPanel";
 import TicketLookup from "./components/TicketLookup";
 import TicketsTable from "./components/TicketsTable";
 import OperationLog, { type LogEntry } from "./components/OperationLog";
@@ -28,6 +51,16 @@ export default function App() {
   const [blockNumber, setBlockNumber] = useState<number | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState(false);
+
+  // R7: the holders' keys, kept in this browser only
+  const [storedKeys, setStoredKeys] = useState<StoredKey[]>(() => listStoredKeys());
+  const [vault, setVault] = useState<Vault>({});
+  const [keyProgress, setKeyProgress] = useState("");
+  const [keyError, setKeyError] = useState<string | null>(null);
+
+  // R8: every signature made here, with the exact operation it authorizes
+  const [authorizations, setAuthorizations] = useState<Authorization[]>([]);
+  const authSeq = useRef(0);
 
   useEffect(() => {
     connectChain().then(setChain, (e: Error) => setConnectError(e.message));
@@ -49,52 +82,31 @@ export default function App() {
     refresh().catch((e: Error) => setConnectError(e.message));
   }, [refresh]);
 
-  /** Shows a known user's name instead of the raw address. */
+  const identities = useMemo<Identity[]>(() => {
+    const holders = HOLDER_NAMES.map((name) => ({
+      name: name as UserName,
+      address: storedKeys.find((k) => k.name === name)?.address ?? "",
+      unlocked: Boolean(vault[name]),
+    }));
+    if (!chain) return holders;
+    return [{ name: "Organizer" as UserName, address: chain.relayer.address, unlocked: true }, ...holders];
+  }, [chain, storedKeys, vault]);
+
+  /** Shows a known participant's name instead of the raw address. */
   const nameOf = useCallback(
-    (address: string) =>
-      chain?.users.find((u) => u.address.toLowerCase() === address.toLowerCase())?.name ?? shortAddress(address),
-    [chain],
+    (address: string) => {
+      if (!address || address === ZeroAddress) return "nobody";
+      return (
+        identities.find((i) => i.address && i.address.toLowerCase() === address.toLowerCase())?.name ??
+        shortAddress(address)
+      );
+    },
+    [identities],
   );
 
   const addLog = useCallback((entry: Omit<LogEntry, "id" | "time">) => {
     setLog((prev) => [{ ...entry, id: prev.length + 1, time: new Date() }, ...prev]);
   }, []);
-
-  /**
-   * Sends one transaction as the current user and records SUCCESS / REJECTED / FAILED.
-   * The client never blocks an operation itself: every rejection comes from the contract.
-   */
-  const runOperation = useCallback(
-    async (
-      action: string,
-      send: (c: Contract) => Promise<ContractTransactionResponse>,
-      describe?: (receipt: ContractTransactionReceipt) => string,
-    ) => {
-      if (!chain) return;
-      const user = chain.users.find((u) => u.name === actor)!;
-      setBusy(true);
-      try {
-        const contract = chain.contract.connect(user.signer) as Contract;
-        const tx = await send(contract);
-        const receipt = (await tx.wait())!;
-        addLog({
-          actor,
-          action,
-          outcome: "SUCCESS",
-          detail: describe?.(receipt) ?? "",
-          txHash: receipt.hash,
-          block: receipt.blockNumber,
-        });
-      } catch (e) {
-        const { outcome, message } = decodeError(e, contractInterface, nameOf);
-        addLog({ actor, action, outcome, detail: message });
-      } finally {
-        setBusy(false);
-        await refresh().catch(() => undefined);
-      }
-    },
-    [chain, actor, addLog, nameOf, refresh],
-  );
 
   /** Reads an event emitted by the transaction, e.g. the new ticket id from `Issued`. */
   const eventArg = (receipt: ContractTransactionReceipt, event: string, arg: string) => {
@@ -103,6 +115,202 @@ export default function App() {
       if (parsed?.name === event) return parsed.args[arg];
     }
     return undefined;
+  };
+
+  /**
+   * Sends one transaction from the relayer and records SUCCESS / REJECTED / FAILED.
+   * The client never blocks an operation itself: every rejection comes from the contract.
+   */
+  const sendTx = useCallback(
+    async (
+      as: string,
+      action: string,
+      send: (c: Contract) => Promise<ContractTransactionResponse>,
+      describe?: (receipt: ContractTransactionReceipt) => string,
+    ) => {
+      try {
+        const contract = chain!.contract.connect(chain!.relayer.signer) as Contract;
+        const tx = await send(contract);
+        const receipt = (await tx.wait())!;
+        addLog({
+          actor: as,
+          action,
+          outcome: "SUCCESS",
+          detail: describe?.(receipt) ?? "",
+          txHash: receipt.hash,
+          block: receipt.blockNumber,
+        });
+      } catch (e) {
+        const { outcome, message } = decodeError(e, contractInterface, nameOf);
+        addLog({ actor: as, action, outcome, detail: message });
+      }
+    },
+    [chain, addLog, nameOf],
+  );
+
+  const withBusy = useCallback(
+    (fn: () => Promise<void>) => {
+      setBusy(true);
+      fn()
+        .catch((e: Error) => addLog({ actor, action: "operation", outcome: "FAILED", detail: e.message }))
+        .finally(() => {
+          setBusy(false);
+          refresh().catch(() => undefined);
+        });
+    },
+    [actor, addLog, refresh],
+  );
+
+  /** R7: signs one operation with a key held in this browser and remembers it for T8. */
+  const authorize = useCallback(
+    async (
+      kind: OperationKind,
+      ticketId: bigint,
+      to: string | null,
+      nonce: bigint,
+      signerName: UserName,
+    ): Promise<Authorization> => {
+      const signer = signerName === "Organizer" ? chain!.relayer.signer : vault[signerName as HolderName];
+      if (!signer) throw new Error(`${signerName} has no unlocked key in this browser.`);
+
+      const domain = domainFor(chain!.deployment.chainId, chain!.deployment.address);
+      const signature = await signOperation(signer, domain, kind, ticketId, to, nonce);
+      const auth: Authorization = { id: ++authSeq.current, kind, ticketId, to, nonce, signerName, signature };
+      setAuthorizations((prev) => [auth, ...prev]);
+      return auth;
+    },
+    [chain, vault],
+  );
+
+  /** Current nonce of the ticket; the signature is bound to it (R8). */
+  const currentNonce = async (ticketId: bigint) => (await readTicket(chain!.contract, ticketId)).nonce;
+
+  const onCreateConcert = (artist: string, name: string, date: bigint) =>
+    withBusy(async () => {
+      await sendTx(
+        "Organizer",
+        `createConcert("${artist}", "${name}")`,
+        (c) => c.createConcert(artist, name, date),
+        (r) => `Concert #${eventArg(r, "ConcertCreated", "concertId")} created`,
+      );
+    });
+
+  const onIssue = (concertId: bigint, to: string) =>
+    withBusy(async () => {
+      await sendTx(
+        "Organizer",
+        `issue(concert #${concertId}, to ${nameOf(to)})`,
+        (c) => c.issue(concertId, to),
+        (r) => `Ticket #${eventArg(r, "Issued", "ticketId")} issued to ${nameOf(to)}, status ACTIVE`,
+      );
+    });
+
+  /** T7: read the nonce, sign with the chosen key (or send no signature at all), then submit. */
+  const onTransfer = (ticketId: bigint, to: string, authorizeAs: AuthorizeAs) =>
+    withBusy(async () => {
+      const as = authorizeAs === "none" ? "(no signature)" : authorizeAs;
+      let nonce: bigint;
+      try {
+        nonce = await currentNonce(ticketId);
+      } catch (e) {
+        const { outcome, message } = decodeError(e, contractInterface, nameOf);
+        addLog({ actor: as, action: `getTicket(#${ticketId})`, outcome, detail: message });
+        return;
+      }
+
+      const signature =
+        authorizeAs === "none" ? NO_SIGNATURE : (await authorize("Transfer", ticketId, to, nonce, authorizeAs)).signature;
+
+      await sendTx(
+        as,
+        `transfer(#${ticketId}, to ${nameOf(to)}, nonce ${nonce})`,
+        (c) => c.transfer(ticketId, to, nonce, signature),
+        (r) => `Ticket #${ticketId}: ${nameOf(eventArg(r, "Transferred", "from"))} → ${nameOf(to)}`,
+      );
+    });
+
+  const onRedeem = (ticketId: bigint, authorizeAs: AuthorizeAs) =>
+    withBusy(async () => {
+      const as = authorizeAs === "none" ? "(no signature)" : authorizeAs;
+      let nonce: bigint;
+      try {
+        nonce = await currentNonce(ticketId);
+      } catch (e) {
+        const { outcome, message } = decodeError(e, contractInterface, nameOf);
+        addLog({ actor: as, action: `getTicket(#${ticketId})`, outcome, detail: message });
+        return;
+      }
+
+      const signature =
+        authorizeAs === "none" ? NO_SIGNATURE : (await authorize("Redeem", ticketId, null, nonce, authorizeAs)).signature;
+
+      await sendTx(
+        as,
+        `redeem(#${ticketId}, nonce ${nonce})`,
+        (c) => c.redeem(ticketId, nonce, signature),
+        () => `Ticket #${ticketId} is now REDEEMED`,
+      );
+    });
+
+  /** T8: the stored operation and signature are sent again, with nothing signed anew. */
+  const onResubmit = (a: Authorization) =>
+    withBusy(async () => {
+      await sendTx(
+        a.signerName,
+        `resend #${a.id}: ${describeAuthorization(a)}`,
+        (c) =>
+          a.kind === "Transfer"
+            ? c.transfer(a.ticketId, a.to!, a.nonce, a.signature)
+            : c.redeem(a.ticketId, a.nonce, a.signature),
+        () => "accepted",
+      );
+    });
+
+  /** R13 groundwork for Person 4: two authorizations for one nonce, neither of them sent. */
+  const onPrepareConflicting = (ticketId: bigint, first: HolderName, second: HolderName) =>
+    withBusy(async () => {
+      let ticket: Ticket;
+      try {
+        ticket = await readTicket(chain!.contract, ticketId);
+      } catch (e) {
+        const { outcome, message } = decodeError(e, contractInterface, nameOf);
+        addLog({ actor, action: `getTicket(#${ticketId})`, outcome, detail: message });
+        return;
+      }
+
+      const action = `sign 2 × Transfer(#${ticketId}, nonce ${ticket.nonce})`;
+      const owner = identities.find((i) => i.address && i.address.toLowerCase() === ticket.owner.toLowerCase());
+      if (!owner) {
+        addLog({ actor, action, outcome: "FAILED", detail: `no key for the owner of ticket #${ticketId}` });
+        return;
+      }
+
+      try {
+        for (const name of [first, second]) {
+          const target = identities.find((i) => i.name === name);
+          if (!target?.address) throw new Error(`${name} has no address in this browser yet.`);
+          await authorize("Transfer", ticketId, target.address, ticket.nonce, owner.name);
+        }
+        addLog({
+          actor: owner.name,
+          action,
+          outcome: "SUCCESS",
+          detail: `authorizations for ${first} and ${second} prepared, neither sent`,
+        });
+      } catch (e) {
+        addLog({ actor: owner.name, action, outcome: "FAILED", detail: (e as Error).message });
+      }
+    });
+
+  const runKeyTask = (task: () => Promise<void>) => {
+    setKeyError(null);
+    setBusy(true);
+    task()
+      .catch((e: Error) => setKeyError(e.message))
+      .finally(() => {
+        setBusy(false);
+        setKeyProgress("");
+      });
   };
 
   const logRead = useCallback(
@@ -139,35 +347,19 @@ export default function App() {
             {chain.deployment.chainId}) · block {blockNumber ?? "…"} · RPC {RPC_URL}
           </p>
         </div>
-        <UserSwitcher users={chain.users} actor={actor} onChange={setActor} />
+        <UserSwitcher identities={identities} actor={actor} onChange={setActor} />
       </header>
 
       <div className="grid">
         <OperationsPanel
-          users={chain.users}
+          identities={identities}
           concerts={concerts}
           actor={actor}
           busy={busy}
-          onCreateConcert={(artist, name, date) =>
-            runOperation(`createConcert("${artist}", "${name}")`, (c) => c.createConcert(artist, name, date), (r) =>
-              `Concert #${eventArg(r, "ConcertCreated", "concertId")} created`,
-            )
-          }
-          onIssue={(concertId, to) =>
-            runOperation(`issue(concert #${concertId}, to ${nameOf(to)})`, (c) => c.issue(concertId, to), (r) =>
-              `Ticket #${eventArg(r, "Issued", "ticketId")} issued to ${nameOf(to)}, status ACTIVE`,
-            )
-          }
-          onTransfer={(ticketId, to) =>
-            runOperation(`transfer(ticket #${ticketId}, to ${nameOf(to)})`, (c) => c.transfer(ticketId, to), (r) =>
-              `Ticket #${ticketId}: ${nameOf(eventArg(r, "Transferred", "from"))} → ${nameOf(to)}`,
-            )
-          }
-          onRedeem={(ticketId) =>
-            runOperation(`redeem(ticket #${ticketId})`, (c) => c.redeem(ticketId), () =>
-              `Ticket #${ticketId} is now REDEEMED`,
-            )
-          }
+          onCreateConcert={onCreateConcert}
+          onIssue={onIssue}
+          onTransfer={onTransfer}
+          onRedeem={onRedeem}
         />
 
         <div className="stack">
@@ -181,6 +373,38 @@ export default function App() {
           <TicketsTable tickets={tickets} concerts={concerts} nameOf={nameOf} onRefresh={refresh} />
         </div>
       </div>
+
+      <KeysPanel
+        storedKeys={storedKeys}
+        unlocked={HOLDER_NAMES.filter((n) => vault[n])}
+        busy={busy}
+        progress={keyProgress}
+        error={keyError}
+        onCreate={(password) =>
+          runKeyTask(async () => {
+            const { stored, vault: created } = await createKeys(password, setKeyProgress);
+            setStoredKeys(stored);
+            setVault(created);
+          })
+        }
+        onUnlock={(password) =>
+          runKeyTask(async () => {
+            setVault(await unlockKeys(password, setKeyProgress));
+          })
+        }
+        onWipe={() => {
+          wipeKeys();
+          setStoredKeys([]);
+          setVault({});
+        }}
+      />
+
+      <AuthorizationsPanel
+        authorizations={authorizations}
+        busy={busy}
+        onResubmit={onResubmit}
+        onPrepareConflicting={onPrepareConflicting}
+      />
 
       <OperationLog entries={log} onClear={() => setLog([])} />
     </main>

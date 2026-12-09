@@ -1,11 +1,11 @@
-import type { UserName } from "../lib/chain";
 import type { Outcome } from "../lib/errors";
 import StatusBadge from "./StatusBadge";
 
 export interface LogEntry {
   id: number;
   time: Date;
-  actor: UserName;
+  /** whose key authorized the operation, or "(no signature)" */
+  actor: string;
   action: string;
   outcome: Outcome;
   detail: string;
