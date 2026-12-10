@@ -15,17 +15,27 @@
 - Directly from the blockchain via RPC (a different provider than the client uses) or a block explorer
 - Must not be a second API reading the same local database
 
-## Decisions to make
+## Decisions
 
-- [ ] Operation identifier: `opId` in the event or `txHash + logIndex`?
-- [ ] From which block to collect events (the contract deploy block)?
-- [ ] Verifier form: CLI script?
+- [x] Operation identifier: `txHash:logIndex` (no change in the contract)
+- [x] Events collected from the contract's deploy block (`deployBlock` in `deployment.json`)
+- [x] Verifier form: CLI script [`verify.mjs`](verify.mjs) – own minimal ABI, only dependency `ethers`
 
 ## Running
 
-> _TODO_
+```powershell
+cd verifier
+npm ci
+npm run verify -- --ticket 1                                    # local node
+npm run verify -- --ticket 1 --rpc <url>                         # any RPC; on the testnet not the one the client uses
+npm run verify -- --ticket 1 --rpc <url> --block finalized       # T14
+```
+
+It prints the RPC and chain, the block all reads refer to (number + hash), the ticket's owner / status / nonce
+(`eth_call getTicket`) and its history from the events (`eth_getLogs`). Contract address and deploy block are taken
+from `client/public/deployment.json` (only *where* to look) or `--contract` / `--from-block`.
 
 ## TODO
 
-- [ ] Prototype on a local Hardhat node
+- [x] Prototype on a local Hardhat node
 - [ ] Verification on Base Sepolia via an independent RPC

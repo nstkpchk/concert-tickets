@@ -1,0 +1,16 @@
+{
+  "name": "concert-tickets-verifier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "R10: independent check of a ticket's owner, status and history, straight from the blockchain via RPC",
+  "type": "module",
+  "scripts": {
+    "verify": "node verify.mjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "ethers": "^6.17.0"
+  }
+}
