@@ -10,13 +10,15 @@ The authoritative ticket state lives in the smart contract. Local application da
 
 Each person implements their requirements end to end: in the contract, in the client and in the scripts. During the presentation each person demonstrates their own tests.
 
-| Person | Grade | Requirements / tests | Contract | Client | Other |
-|---|---|---|---|---|---|
-| **Person 1** – _TODO name_ | 3.0 | R1–R6 / T1–T6 | ticket and concert model, `issue` / `transfer` / `redeem`, reads, errors, tests | **client skeleton**: user selection, operations, ticket view, SUCCESS / REJECTED result | local run (Hardhat node + deploy) |
-| **Person 2** – _TODO name_ | 3.5 | R7–R8 / T7–T8 | EIP-712 signature + nonce authorization instead of `msg.sender`, tests | user-side key storage, signing, saving and resending a signed operation | |
-| **Person 3** – _TODO name_ | 4.0 | R9–R10 / T9–T10 | operation identifier in history (if needed in the contract) | ticket history view | independent program verifying state via RPC |
-| **Person 4** – _TODO name_ | 4.5–5.0 | R11–R14 / T11–T14 | – | RPC selection and failover | Base Sepolia deploy, faucets, comparing 2 sources, conflict scenario, reading the finalized block |
-| **Everyone** | | | | | README, `docs/DEMO.md` – each person describes their own tests |
+| Person | Grade | Requirements / tests | Contract | Client | Other | Status |
+|---|---|---|---|---|---|---|
+| **Person 1** – _TODO name_ | 3.0 | R1–R6 / T1–T6 | ticket and concert model, `issue` / `transfer` / `redeem`, reads, errors, tests | **client skeleton**: user selection, operations, ticket view, SUCCESS / REJECTED result | local run (Hardhat node + deploy) | ✅ done |
+| **Person 2** – _TODO name_ | 3.5 | R7–R8 / T7–T8 | EIP-712 signature + nonce authorization instead of `msg.sender`, tests | user-side key storage, signing, saving and resending a signed operation | | ✅ done |
+| **Person 3** – _TODO name_ | 4.0 | R9–R10 / T9–T10 | operation identifier in history (if needed in the contract) | ticket history view | independent program verifying state via RPC | ✅ done |
+| **Person 4** – _TODO name_ | 4.5–5.0 | R11–R14 / T11–T14 | – | RPC selection and failover | Base Sepolia deploy, faucets, comparing 2 sources, conflict scenario, reading the finalized block | ✅ done locally, Base Sepolia run still to do |
+| **Everyone** | | | | | README, `docs/DEMO.md` – each person describes their own tests | T9–T14 described, T1–T8 still to do |
+
+Per-requirement status: [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md).
 
 ### Order of work
 

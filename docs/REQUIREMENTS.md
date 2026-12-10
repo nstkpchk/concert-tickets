@@ -23,6 +23,9 @@ The **Provided by** column answers the instructor's question: what our code does
 
 Legend: ⬜ not started · 🟨 in progress · ✅ PASS (verified locally) · ✅✅ PASS on testnet
 
+Current state: R1–R14 pass on a local Hardhat node (client, contract tests, verifier). Nothing has been run on
+Base Sepolia yet – there R11, R12 and R14 get their real meaning (independent providers, real finality).
+
 ## Application requirements
 
 | # | Requirement | Status |
