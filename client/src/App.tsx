@@ -39,6 +39,7 @@ import KeysPanel, { SignIn } from "./components/KeysPanel";
 import AuthorizationsPanel from "./components/AuthorizationsPanel";
 import TicketLookup from "./components/TicketLookup";
 import TicketsTable from "./components/TicketsTable";
+import TicketHistory from "./components/TicketHistory";
 import OperationLog, { type LogEntry } from "./components/OperationLog";
 
 // One tab = one user. The main tab is the organizer; "Act as <name>" opens ?user=<name> in a new tab,
@@ -430,6 +431,8 @@ export default function App() {
         onResubmit={onResubmit}
         onPrepareConflicting={onPrepareConflicting}
       />
+
+      <TicketHistory chain={chain} nameOf={nameOf} />
 
       <OperationLog entries={log} onClear={() => setLog([])} />
     </main>
