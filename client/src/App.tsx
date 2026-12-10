@@ -17,10 +17,10 @@ import {
 import { decodeError, type Outcome } from "./lib/errors";
 import { shortAddress } from "./lib/format";
 import {
-  createKeys,
+  createKey,
   HOLDER_NAMES,
   listStoredKeys,
-  unlockKeys,
+  unlockKey,
   wipeKeys,
   type HolderName,
   type StoredKey,
@@ -34,28 +34,34 @@ import {
   type Authorization,
   type OperationKind,
 } from "./lib/signing";
-import UserSwitcher from "./components/UserSwitcher";
 import OperationsPanel from "./components/OperationsPanel";
-import KeysPanel from "./components/KeysPanel";
+import KeysPanel, { SignIn } from "./components/KeysPanel";
 import AuthorizationsPanel from "./components/AuthorizationsPanel";
 import TicketLookup from "./components/TicketLookup";
 import TicketsTable from "./components/TicketsTable";
 import OperationLog, { type LogEntry } from "./components/OperationLog";
 
+// One tab = one user. The main tab is the organizer; "Act as <name>" opens ?user=<name> in a new tab,
+// which asks for that user's password and holds only that user's key.
+const sessionUser = HOLDER_NAMES.find((n) => n === new URLSearchParams(location.search).get("user")) ?? null;
+const actor: UserName = sessionUser ?? "Organizer";
+document.title = `Concert Tickets – ${actor}`;
+
+/** Other tabs change the chain too - re-read the state this often. */
+const REFRESH_MS = 3_000;
+
 export default function App() {
   const [chain, setChain] = useState<Chain | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
-  const [actor, setActor] = useState<UserName>("Organizer");
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [concerts, setConcerts] = useState<Concert[]>([]);
   const [blockNumber, setBlockNumber] = useState<number | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState(false);
 
-  // R7: the holders' keys, kept in this browser only
+  // R7: the holders' keys, kept in this browser only; the vault holds at most this tab's user
   const [storedKeys, setStoredKeys] = useState<StoredKey[]>(() => listStoredKeys());
   const [vault, setVault] = useState<Vault>({});
-  const [keyProgress, setKeyProgress] = useState("");
   const [keyError, setKeyError] = useState<string | null>(null);
 
   // R8: every signature made here, with the exact operation it authorizes
@@ -80,7 +86,16 @@ export default function App() {
 
   useEffect(() => {
     refresh().catch((e: Error) => setConnectError(e.message));
+    const timer = setInterval(() => refresh().catch(() => undefined), REFRESH_MS);
+    return () => clearInterval(timer);
   }, [refresh]);
+
+  // A user created in another tab: the browser tells every other tab that localStorage changed.
+  useEffect(() => {
+    const onStorage = () => setStoredKeys(listStoredKeys());
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   const identities = useMemo<Identity[]>(() => {
     const holders = HOLDER_NAMES.map((name) => ({
@@ -89,7 +104,9 @@ export default function App() {
       unlocked: Boolean(vault[name]),
     }));
     if (!chain) return holders;
-    return [{ name: "Organizer" as UserName, address: chain.relayer.address, unlocked: true }, ...holders];
+    // the organizer's key is the relayer's, so it can sign only in the organizer tab
+    const organizer = { name: "Organizer" as UserName, address: chain.relayer.address, unlocked: sessionUser === null };
+    return [organizer, ...holders];
   }, [chain, storedKeys, vault]);
 
   /** Shows a known participant's name instead of the raw address. */
@@ -307,15 +324,12 @@ export default function App() {
     setBusy(true);
     task()
       .catch((e: Error) => setKeyError(e.message))
-      .finally(() => {
-        setBusy(false);
-        setKeyProgress("");
-      });
+      .finally(() => setBusy(false));
   };
 
   const logRead = useCallback(
     (action: string, outcome: Outcome, detail: string) => addLog({ actor, action, outcome, detail }),
-    [actor, addLog],
+    [addLog],
   );
 
   if (connectError) {
@@ -336,6 +350,23 @@ export default function App() {
       </main>
     );
   }
+  if (sessionUser && !vault[sessionUser]) {
+    return (
+      <main className="app">
+        <h1>Concert Tickets</h1>
+        <SignIn
+          name={sessionUser}
+          busy={busy}
+          error={keyError}
+          onSignIn={(password) =>
+            runKeyTask(async () => setVault({ [sessionUser]: await unlockKey(sessionUser, password) }))
+          }
+        />
+      </main>
+    );
+  }
+
+  const me = identities.find((i) => i.name === actor);
 
   return (
     <main className="app">
@@ -347,7 +378,9 @@ export default function App() {
             {chain.deployment.chainId}) · block {blockNumber ?? "…"} · RPC {RPC_URL}
           </p>
         </div>
-        <UserSwitcher identities={identities} actor={actor} onChange={setActor} />
+        <p>
+          Signed in as <strong>{actor}</strong> {me?.address && <code>{shortAddress(me.address)}</code>}
+        </p>
       </header>
 
       <div className="grid">
@@ -376,26 +409,18 @@ export default function App() {
 
       <KeysPanel
         storedKeys={storedKeys}
-        unlocked={HOLDER_NAMES.filter((n) => vault[n])}
+        sessionUser={sessionUser}
         busy={busy}
-        progress={keyProgress}
         error={keyError}
-        onCreate={(password) =>
+        onCreate={(name, password) =>
           runKeyTask(async () => {
-            const { stored, vault: created } = await createKeys(password, setKeyProgress);
-            setStoredKeys(stored);
-            setVault(created);
-          })
-        }
-        onUnlock={(password) =>
-          runKeyTask(async () => {
-            setVault(await unlockKeys(password, setKeyProgress));
+            await createKey(name, password);
+            setStoredKeys(listStoredKeys());
           })
         }
         onWipe={() => {
           wipeKeys();
           setStoredKeys([]);
-          setVault({});
         }}
       />
 

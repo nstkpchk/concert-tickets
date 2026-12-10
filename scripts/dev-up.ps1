@@ -8,9 +8,8 @@
     so the script polls the RPC endpoint instead of guessing a delay, and it runs the deploy in
     this window so the contract address and any error are visible straight away.
 
-    A freshly started node means a clean chain (presentation requirement 5). After that, press
-    "Forget keys" in the client's "User keys" panel - the keys in the browser belong to the old
-    chain.
+    A freshly started node means a clean chain (presentation requirement 5). The users' keys in
+    the browser can stay; "Forget all users" in the client's "User keys" panel gives new ones.
 
 .PARAMETER Install
     Run `npm ci` in contracts/ and client/ before starting. Needed only the first time, or after
@@ -100,5 +99,5 @@ Start-Window -Title "Client" -Directory $client -Command "npm run dev"
 
 Write-Host ""
 Write-Host "Ready. Open http://localhost:5173" -ForegroundColor Green
-Write-Host "In the client: 'User keys (R7)' -> set a password -> Create keys."
+Write-Host "In the client (organizer tab): 'User keys (R7)' -> Create user (name + password) -> 'Act as <name>'."
 Write-Host "Stop everything by closing the 'Hardhat node' and 'Client' windows."

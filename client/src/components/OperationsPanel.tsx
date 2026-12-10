@@ -14,9 +14,11 @@ interface Props {
 }
 
 /**
- * All operations are available to every user on purpose: the contract (not the UI) decides
+ * Transfer and redeem are available to every user on purpose: the contract (not the UI) decides
  * whether an operation is allowed. "Authorize with" exists for the same reason - it can send a
  * missing or foreign signature on purpose, so the rejection comes from the contract (T7).
+ * Create concert / issue are shown only in the organizer tab: the contract authorizes them by the
+ * sender, which is always the relayer (= organizer), so in a holder's tab they would succeed anyway.
  */
 export default function OperationsPanel(p: Props) {
   const recipients = p.identities.filter((i) => i.name !== "Organizer" && i.address !== "");
@@ -60,50 +62,54 @@ export default function OperationsPanel(p: Props) {
         account), which pays the gas – holders need no funds.
       </p>
 
-      <form
-        className="op"
-        onSubmit={(e) => {
-          e.preventDefault();
-          p.onCreateConcert(artist, concertName, BigInt(Math.floor(new Date(date).getTime() / 1000)));
-        }}
-      >
-        <h3>Create concert</h3>
-        <label>
-          Artist <input value={artist} onChange={(e) => setArtist(e.target.value)} required />
-        </label>
-        <label>
-          Name <input value={concertName} onChange={(e) => setConcertName(e.target.value)} required />
-        </label>
-        <label>
-          Date <input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} required />
-        </label>
-        <button disabled={p.busy}>Create concert</button>
-      </form>
+      {p.actor === "Organizer" && (
+          <>
+          <form
+            className="op"
+            onSubmit={(e) => {
+              e.preventDefault();
+              p.onCreateConcert(artist, concertName, BigInt(Math.floor(new Date(date).getTime() / 1000)));
+            }}
+          >
+            <h3>Create concert</h3>
+            <label>
+              Artist <input value={artist} onChange={(e) => setArtist(e.target.value)} required />
+            </label>
+            <label>
+              Name <input value={concertName} onChange={(e) => setConcertName(e.target.value)} required />
+            </label>
+            <label>
+              Date <input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} required />
+            </label>
+            <button disabled={p.busy}>Create concert</button>
+          </form>
 
-      <form
-        className="op"
-        onSubmit={(e) => {
-          e.preventDefault();
-          p.onIssue(BigInt(concertId), issueTo);
-        }}
-      >
-        <h3>Issue ticket (R1)</h3>
-        <label>
-          Concert
-          <select value={concertId} onChange={(e) => setIssueConcert(e.target.value)} required>
-            {p.concerts.length === 0 && <option value="">– create a concert first –</option>}
-            {p.concerts.map((c) => (
-              <option key={c.id} value={c.id.toString()}>
-                #{c.id.toString()} {c.artist} – {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          To <IdentitySelect identities={recipients} value={issueTo} onChange={setIssueTo} />
-        </label>
-        <button disabled={p.busy || !concertId || recipients.length === 0}>Issue</button>
-      </form>
+          <form
+            className="op"
+            onSubmit={(e) => {
+              e.preventDefault();
+              p.onIssue(BigInt(concertId), issueTo);
+            }}
+          >
+            <h3>Issue ticket (R1)</h3>
+            <label>
+              Concert
+              <select value={concertId} onChange={(e) => setIssueConcert(e.target.value)} required>
+                {p.concerts.length === 0 && <option value="">– create a concert first –</option>}
+                {p.concerts.map((c) => (
+                  <option key={c.id} value={c.id.toString()}>
+                    #{c.id.toString()} {c.artist} – {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              To <IdentitySelect identities={recipients} value={issueTo} onChange={setIssueTo} />
+            </label>
+            <button disabled={p.busy || !concertId || recipients.length === 0}>Issue</button>
+          </form>
+          </>
+      )}
 
       <form
         className="op"
