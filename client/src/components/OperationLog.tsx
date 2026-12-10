@@ -11,6 +11,8 @@ export interface LogEntry {
   detail: string;
   txHash?: string;
   block?: number;
+  /** R12: which RPC endpoint the transaction went through */
+  via?: string;
 }
 
 /** App requirement 7: the result of every tested operation – SUCCESS or REJECTED / FAILED. */
@@ -57,6 +59,7 @@ export default function OperationLog({ entries, onClear }: { entries: LogEntry[]
                   {e.txHash && (
                     <div className="muted small">
                       tx <code title={e.txHash}>{e.txHash.slice(0, 10)}…</code> · block {e.block}
+                      {e.via && ` · via ${e.via}`}
                     </div>
                   )}
                 </td>

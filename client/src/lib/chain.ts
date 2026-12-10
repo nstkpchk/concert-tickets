@@ -1,12 +1,25 @@
-// Blockchain access layer: deployment manifest, provider, relayer, contract reads.
+// Blockchain access layer: deployment manifest, RPC endpoints, relayer, contract reads.
 // R7: the holders' keys live in the browser (lib/keystore), not here - this module only provides
 // the relayer, i.e. the account that sends the transactions and pays the gas.
-// Person 4 adds a second RPC endpoint and failover (R12).
-import { Contract, Interface, JsonRpcProvider, type JsonRpcSigner } from "ethers";
+// R12: two RPC endpoints with failover (lib/rpc).
+import { Contract, Interface, Wallet } from "ethers";
 import artifact from "../../../contracts/artifacts/contracts/ConcertTickets.sol/ConcertTickets.json";
+import { FailoverProvider } from "./rpc";
 
-export const RPC_URL: string = import.meta.env.VITE_RPC_URL ?? "http://127.0.0.1:8545";
 export const contractInterface = new Interface(artifact.abi);
+
+// Endpoints and relayer key per chain. Base Sepolia values come from the repo-root .env (.env.example).
+// Locally both endpoints are the same node, and the relayer is Hardhat's publicly known test account #0.
+const NETWORKS: Record<number, { rpcUrls: string; relayerKey: string | undefined }> = {
+  31337: {
+    rpcUrls: "http://127.0.0.1:8545,http://localhost:8545",
+    relayerKey: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+  },
+  84532: {
+    rpcUrls: import.meta.env.VITE_BASE_SEPOLIA_RPC_URLS ?? "",
+    relayerKey: import.meta.env.VITE_BASE_SEPOLIA_RELAYER_KEY,
+  },
+};
 
 export const USER_NAMES = ["Organizer", "Alice", "Bob", "Charlie"] as const;
 export type UserName = (typeof USER_NAMES)[number];
@@ -26,7 +39,7 @@ export type AuthorizeAs = UserName | "none";
 /** R7: the account that submits transactions and pays the gas - not the one that authorizes. */
 export interface Relayer {
   address: string;
-  signer: JsonRpcSigner;
+  signer: Wallet;
 }
 
 /** Written by contracts/scripts/deploy.ts into client/public/deployment.json */
@@ -59,7 +72,7 @@ export interface Concert {
 }
 
 export interface Chain {
-  provider: JsonRpcProvider;
+  provider: FailoverProvider;
   contract: Contract; // read-only (connected to the provider)
   deployment: Deployment;
   relayer: Relayer;
@@ -73,35 +86,20 @@ async function loadDeployment(): Promise<Deployment> {
   return res.json();
 }
 
-/** Plain JSON-RPC call, so a stopped node gives a clear error instead of endless ethers retries. */
-async function fetchChainId(url: string): Promise<number> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
-  });
-  const json = await res.json();
-  return parseInt(json.result, 16);
-}
-
 export async function connectChain(): Promise<Chain> {
   const deployment = await loadDeployment();
-
-  let chainId: number;
-  try {
-    chainId = await fetchChainId(RPC_URL);
-  } catch {
-    throw new Error(`Cannot reach the node at ${RPC_URL}. Is \`npm run node\` running in contracts/?`);
+  const config = NETWORKS[deployment.chainId];
+  if (!config?.rpcUrls || !config.relayerKey) {
+    throw new Error(`No RPC endpoints / relayer key for chain ${deployment.chainId} – see .env.example.`);
   }
+
+  const urls = config.rpcUrls.split(",").map((u) => u.trim());
+  const provider = new FailoverProvider(urls, deployment.chainId);
+
+  const chainId = Number(await provider.send("eth_chainId", []));
   if (chainId !== deployment.chainId) {
-    throw new Error(
-      `The node runs chain ${chainId}, but deployment.json was made for chain ${deployment.chainId}. Redeploy the contract.`,
-    );
+    throw new Error(`The RPC runs chain ${chainId}, but deployment.json was made for chain ${deployment.chainId}.`);
   }
-
-  // cacheTimeout -1: always ask the node, so the UI never shows a cached (outdated) state
-  const provider = new JsonRpcProvider(RPC_URL, chainId, { staticNetwork: true, cacheTimeout: -1 });
-
   const code = await provider.getCode(deployment.address);
   if (code === "0x") {
     throw new Error(
@@ -109,10 +107,9 @@ export async function connectChain(): Promise<Chain> {
     );
   }
 
-  // account 0 of the node is the organizer and also the relayer for everyone's operations
-  const accounts = await provider.listAccounts();
-  if (accounts.length === 0) throw new Error(`The node at ${RPC_URL} exposes no accounts.`);
-  const relayer: Relayer = { address: accounts[0].address, signer: accounts[0] };
+  // the relayer (= organizer, it deployed the contract) sends everyone's transactions
+  const signer = new Wallet(config.relayerKey, provider);
+  const relayer: Relayer = { address: signer.address, signer };
 
   const contract = new Contract(deployment.address, artifact.abi, provider);
   return { provider, contract, deployment, relayer };

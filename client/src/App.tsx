@@ -6,7 +6,6 @@ import {
   readAllConcerts,
   readAllTickets,
   readTicket,
-  RPC_URL,
   type AuthorizeAs,
   type Chain,
   type Concert,
@@ -68,6 +67,8 @@ export default function App() {
   // R8: every signature made here, with the exact operation it authorizes
   const [authorizations, setAuthorizations] = useState<Authorization[]>([]);
   const authSeq = useRef(0);
+  // T12: "RPC 1 off" - the client treats RPC 1 as down
+  const [rpc1Off, setRpc1Off] = useState(false);
 
   useEffect(() => {
     connectChain().then(setChain, (e: Error) => setConnectError(e.message));
@@ -157,6 +158,7 @@ export default function App() {
           detail: describe?.(receipt) ?? "",
           txHash: receipt.hash,
           block: receipt.blockNumber,
+          via: `RPC ${chain!.provider.active + 1}`,
         });
       } catch (e) {
         const { outcome, message } = decodeError(e, contractInterface, nameOf);
@@ -347,7 +349,7 @@ export default function App() {
     return (
       <main className="app">
         <h1>Concert Tickets</h1>
-        <p>Connecting to {RPC_URL}…</p>
+        <p>Connecting…</p>
       </main>
     );
   }
@@ -376,7 +378,20 @@ export default function App() {
           <h1>Concert Tickets</h1>
           <p className="muted">
             Contract <code>{chain.deployment.address}</code> · network {chain.deployment.network} (chain{" "}
-            {chain.deployment.chainId}) · block {blockNumber ?? "…"} · RPC {RPC_URL}
+            {chain.deployment.chainId}) · block {blockNumber ?? "…"} · in use: RPC {chain.provider.active + 1} of{" "}
+            {chain.provider.urls.length} ·{" "}
+            <label>
+              <input
+                type="checkbox"
+                checked={rpc1Off}
+                onChange={(e) => {
+                  if (e.target.checked) chain.provider.disabled.add(0);
+                  else chain.provider.disabled.delete(0);
+                  setRpc1Off(e.target.checked);
+                }}
+              />{" "}
+              RPC 1 off (T12)
+            </label>
           </p>
         </div>
         <p>
