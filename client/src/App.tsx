@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ZeroAddress, type Contract, type ContractTransactionReceipt, type ContractTransactionResponse } from "ethers";
+import {
+  JsonRpcProvider,
+  Transaction,
+  ZeroAddress,
+  type Contract,
+  type ContractTransactionReceipt,
+  type ContractTransactionResponse,
+} from "ethers";
 import {
   connectChain,
   contractInterface,
@@ -67,6 +74,8 @@ export default function App() {
   // R8: every signature made here, with the exact operation it authorizes
   const [authorizations, setAuthorizations] = useState<Authorization[]>([]);
   const authSeq = useRef(0);
+  // R13: the last two conflicting authorizations (same ticket, same nonce), not sent yet
+  const [conflictPair, setConflictPair] = useState<Authorization[] | null>(null);
   // T12: "RPC 1 off" - the client treats RPC 1 as down
   const [rpc1Off, setRpc1Off] = useState(false);
 
@@ -306,11 +315,13 @@ export default function App() {
       }
 
       try {
+        const pair: Authorization[] = [];
         for (const name of [first, second]) {
           const target = identities.find((i) => i.name === name);
           if (!target?.address) throw new Error(`${name} has no address in this browser yet.`);
-          await authorize("Transfer", ticketId, target.address, ticket.nonce, owner.name);
+          pair.push(await authorize("Transfer", ticketId, target.address, ticket.nonce, owner.name));
         }
+        setConflictPair(pair);
         addLog({
           actor: owner.name,
           action,
@@ -320,6 +331,61 @@ export default function App() {
       } catch (e) {
         addLog({ actor: owner.name, action, outcome: "FAILED", detail: (e as Error).message });
       }
+    });
+
+  /**
+   * R13 / T13: both conflicting transfers are signed into transactions first and then sent, the first
+   * via RPC 1 and the second via RPC 2. The chain puts them in one order; the contract accepts the first
+   * and rejects the second with InvalidNonce. A fixed gas limit skips gas estimation, so the loser is mined too.
+   */
+  const onRace = () =>
+    withBusy(async () => {
+      const { provider, relayer, deployment } = chain!;
+      const nonce = await provider.getTransactionCount(relayer.address, "pending");
+      const fees = await provider.getFeeData();
+      const txs = await Promise.all(
+        conflictPair!.map(async (a, i) =>
+          Transaction.from(
+            await relayer.signer.signTransaction({
+              type: 2,
+              chainId: deployment.chainId,
+              to: deployment.address,
+              data: contractInterface.encodeFunctionData("transfer", [a.ticketId, a.to, a.nonce, a.signature]),
+              nonce: nonce + i,
+              gasLimit: 200_000n,
+              maxFeePerGas: fees.maxFeePerGas,
+              maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+            }),
+          ),
+        ),
+      );
+      // straight to RPC 1 and RPC 2, one right after the other - both are in flight before either is confirmed.
+      // A local node mines a reverted tx but answers with an error, so the receipt decides, not the answer.
+      const accepted: boolean[] = [];
+      for (const [i, tx] of txs.entries()) {
+        const rpc = new JsonRpcProvider(provider.urls[i], deployment.chainId, { staticNetwork: true });
+        accepted.push(await rpc.broadcastTransaction(tx.serialized).then(() => true, () => false));
+      }
+
+      for (const [i, tx] of txs.entries()) {
+        const a = conflictPair![i];
+        const action = `T13: transfer(#${a.ticketId}, to ${nameOf(a.to!)}, nonce ${a.nonce}) via RPC ${i + 1}`;
+        const receipt = accepted[i]
+          ? await provider.waitForTransaction(tx.hash!, 1, 120_000)
+          : await provider.getTransactionReceipt(tx.hash!);
+        if (!receipt) {
+          addLog({ actor: a.signerName, action, outcome: "FAILED", detail: "not accepted by the RPC" });
+        } else if (receipt.status === 1) {
+          addLog({ actor: a.signerName, action, outcome: "SUCCESS", detail: "won", txHash: receipt.hash, block: receipt.blockNumber });
+        } else {
+          // replay the call on the state after that block to get the contract's reason
+          const reason = await provider
+            .call({ to: tx.to, data: tx.data, from: tx.from, blockTag: receipt.blockNumber })
+            .then(() => "reverted", (e) => decodeError(e, contractInterface, nameOf).message);
+          addLog({ actor: a.signerName, action, outcome: "REJECTED", detail: `lost – ${reason}`, txHash: receipt.hash, block: receipt.blockNumber });
+        }
+      }
+      setConflictPair(null);
     });
 
   const runKeyTask = (task: () => Promise<void>) => {
@@ -443,8 +509,10 @@ export default function App() {
       <AuthorizationsPanel
         authorizations={authorizations}
         busy={busy}
+        canRace={conflictPair !== null}
         onResubmit={onResubmit}
         onPrepareConflicting={onPrepareConflicting}
+        onRace={onRace}
       />
 
       <TicketHistory chain={chain} nameOf={nameOf} />

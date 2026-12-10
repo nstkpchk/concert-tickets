@@ -8,8 +8,12 @@ interface Props {
   busy: boolean;
   /** T8: sends the stored operation and signature again, byte for byte */
   onResubmit: (a: Authorization) => void;
-  /** R13 groundwork for Person 4: two authorizations for the same nonce, neither of them sent */
+  /** R13: two authorizations for the same nonce, neither of them sent */
   onPrepareConflicting: (ticketId: bigint, first: HolderName, second: HolderName) => void;
+  /** R13 / T13: true when a prepared pair is waiting to be sent */
+  canRace: boolean;
+  /** sends both prepared authorizations, via RPC 1 and RPC 2 */
+  onRace: () => void;
 }
 
 /** Every signature made in this app, kept with the exact operation it authorizes. */
@@ -58,6 +62,11 @@ export default function AuthorizationsPanel(p: Props) {
           </select>
         </label>
         <button disabled={p.busy || id === null || first === second}>Sign both (do not send)</button>
+        {p.canRace && (
+          <button type="button" onClick={p.onRace} disabled={p.busy}>
+            Send both via RPC 1 and RPC 2 (T13)
+          </button>
+        )}
       </form>
 
       {p.authorizations.length === 0 ? (
