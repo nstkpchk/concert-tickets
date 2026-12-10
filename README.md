@@ -51,7 +51,7 @@ Each person implements their requirements end to end: in the contract, in the cl
 
 - Node.js 22.12+ and npm (Vite 8 requires at least 22.12)
 - A modern browser
-- _TODO: verifier / testnet requirements (Persons 3 and 4)_
+- Base Sepolia only: a relayer key with testnet ETH in `.env` (see [`.env.example`](.env.example))
 
 ## Running
 
@@ -69,9 +69,19 @@ cd contracts; npm run deploy:local
 cd client; npm ci; npm run dev
 ```
 
-Open http://localhost:5173.
+Open http://localhost:5173. Or all at once: `.\scripts\dev-up.ps1 -Install`.
 
-> _TODO: Base Sepolia instructions (Person 4)._
+Independent verifier (R10, also T11 / T14): `cd verifier; npm ci; npm run verify -- --ticket 1`.
+
+### Base Sepolia
+
+```powershell
+copy .env.example .env                       # fill in the relayer key, get testnet ETH for its address
+cd contracts; npm run deploy:base-sepolia    # fresh contract, writes client/public/deployment.json
+cd ..\client; npm run dev                    # the client follows deployment.json (chain 84532)
+```
+
+`npm run deploy:local` switches the client back to the local chain.
 
 Details per component:
 

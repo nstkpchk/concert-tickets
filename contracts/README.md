@@ -46,10 +46,16 @@ This way T6 returns `AlreadyRedeemed` and a replay (T8) returns `InvalidNonce`.
   two signatures made for the same nonce
 - T1–T6 tests updated to the new function signatures (`test/helpers/eip712.ts` does the signing)
 
-## Person 3 – history (R9)
+## Person 3 – history (R9) ✅
 
-- Unique operation identifier in the history – to decide: an `opId` field in events or a `txHash + logIndex` identifier computed outside the contract
-- Events must contain: operation type, `ticketId`, previous owner, recipient
+- No contract change: the operation id is `txHash:logIndex`, computed outside the contract (unique on the chain).
+- The existing events already carry what the history needs, with `ticketId` as the first indexed field:
+  `Issued(ticketId, concertId, to)`, `Transferred(ticketId, from, to)`, `Redeemed(ticketId, owner)`.
+
+## Person 4 – Base Sepolia
+
+`npm run deploy:base-sepolia` – network `baseSepolia` in `hardhat.config.ts`: RPC 1 and the relayer key from the
+repo-root `.env`. The relayer deploys the contract, so it is the organizer.
 
 ## Running
 
@@ -69,5 +75,5 @@ npm run deploy:local
 - [x] Person 1: local deploy script
 - [x] Person 1: share the ABI with the client
 - [x] Person 2: EIP-712 + nonce + tests
-- [ ] Person 3: operation identifier in history
-- [ ] Person 4: deploy to Base Sepolia (see `scripts/demo/`)
+- [x] Person 3: operation identifier in history
+- [x] Person 4: deploy script for Base Sepolia (see `scripts/demo/`)
